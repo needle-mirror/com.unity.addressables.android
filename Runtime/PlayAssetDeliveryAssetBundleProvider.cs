@@ -108,7 +108,6 @@ namespace UnityEngine.AddressableAssets.Android
         public override void Release(IResourceLocation location, object asset)
         {
             base.Release(location, asset);
-            m_ProviderInterfaces.Clear();
         }
 
 #if UNITY_ADDRESSABLES_3_0_OR_NEWER
@@ -172,7 +171,8 @@ namespace UnityEngine.AddressableAssets.Android
                         if (!string.IsNullOrEmpty(assetPackPath))
                         {
                             // Asset pack was located on device. Proceed with loading the bundle.
-                            PlayAssetDeliveryRuntimeData.Instance.AssetPackNameToDownloadPath.Add(info.name, assetPackPath);
+                            // The path might be already added by LoadFromAssetPack, if the asset pack was located on device before this callback.
+                            PlayAssetDeliveryRuntimeData.Instance.AssetPackNameToDownloadPath[info.name] = assetPackPath;
                             if (m_ProviderInterfaces.ContainsKey(info.name))
                             {
                                 foreach (var pi in m_ProviderInterfaces[info.name])

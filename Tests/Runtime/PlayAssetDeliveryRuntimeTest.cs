@@ -26,6 +26,8 @@ class PlayAssetDeliveryRuntimeTest : PlayAssetDeliveryBuildTestsBase, IPrebuildS
     const string kSyncMessage = "Play Asset Delivery provider does not support synchronous Addressable loading. Please do not use WaitForCompletion with Play Asset Delivery provider.";
     const string kStartLoadMessage = "Start sync loading";
     const string kStopLoadMessage = "Stop sync loading";
+    // Seconds to wait for the textures from all groups, including the downloads of their asset packs.
+    const float kLoadTimeout = 60f;
 
     // Desktop players load this copy of the content catalog explicitly. The default 'catalog.bin' can be rebuilt by other
     // test suites' IPrebuildSetup when this test shares a project with them (e.g. Addressables tests in package CI).
@@ -227,17 +229,42 @@ class PlayAssetDeliveryRuntimeTest : PlayAssetDeliveryBuildTestsBase, IPrebuildS
         yield return null;
 
         // checking textures from Addressable groups
-        for (int i = 0; i < TotalNumberOfGroups; ++i)
-        {
-            opHandle = Addressables.LoadAssetAsync<Texture2D>(Path.Combine(kSingleTestAssetFolder, TextureName(i)).Replace('\\', '/'));
-            yield return opHandle;
+        // Group 0 is install-time, its texture is loaded synchronously and kept loaded until the other loads are started.
+        opHandle = Addressables.LoadAssetAsync<Texture2D>(Path.Combine(kSingleTestAssetFolder, TextureName(0)).Replace('\\', '/'));
+        opHandle.WaitForCompletion();
+        Assert.AreEqual(AsyncOperationStatus.Succeeded, opHandle.Status);
+        texture = opHandle.Result;
+        Assert.IsTrue(texture.format.ToString().StartsWith(kExpectedTextureFormat), $"Texture {TextureName(0)} {texture.format}");
 
-            Assert.AreEqual(AsyncOperationStatus.Succeeded, opHandle.Status);
-            texture = opHandle.Result;
-            Assert.IsTrue(texture.format.ToString().StartsWith(kExpectedTextureFormat), $"Texture {TextureName(i)} {texture.format}");
-            Addressables.Release(opHandle);
-            yield return null;
+        // The other loads are started together, so on Android the asset packs which are not installed yet are downloaded at the same time.
+        var groupHandles = new AsyncOperationHandle<Texture2D>[TotalNumberOfGroups];
+        for (int i = 1; i < TotalNumberOfGroups; ++i)
+        {
+            groupHandles[i] = Addressables.LoadAssetAsync<Texture2D>(Path.Combine(kSingleTestAssetFolder, TextureName(i)).Replace('\\', '/'));
         }
+
+        // Releasing the bundle of group 0 (Play Asset Delivery provider) in the same frame, before any asset pack download can complete,
+        // must not drop the loads waiting for the asset packs to be downloaded.
+        Addressables.Release(opHandle);
+
+        var timeout = Time.realtimeSinceStartup + kLoadTimeout;
+        for (int i = 1; i < TotalNumberOfGroups; ++i)
+        {
+            while (!groupHandles[i].IsDone && Time.realtimeSinceStartup < timeout)
+            {
+                yield return null;
+            }
+
+            Assert.IsTrue(groupHandles[i].IsDone, $"Loading {TextureName(i)} did not complete in {kLoadTimeout} seconds");
+            Assert.AreEqual(AsyncOperationStatus.Succeeded, groupHandles[i].Status);
+            texture = groupHandles[i].Result;
+            Assert.IsTrue(texture.format.ToString().StartsWith(kExpectedTextureFormat), $"Texture {TextureName(i)} {texture.format}");
+        }
+        for (int i = 1; i < TotalNumberOfGroups; ++i)
+        {
+            Addressables.Release(groupHandles[i]);
+        }
+        yield return null;
 
 #if !UNITY_EDITOR && UNITY_ANDROID
         opGetAssetPackInfo = AndroidAssetPacks.GetAssetPackStateAsync(assetPackNames);
